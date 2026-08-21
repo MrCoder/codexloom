@@ -1,48 +1,40 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MarkdownContent } from "./markdown";
-import { encodePlantUMLBytes, plantUMLImageURL, PLANTUML_SERVER_URL } from "./plantuml";
 
-afterEach(cleanup);
-
-describe("PlantUML URL encoding", () => {
-  it("uses the PlantUML alphabet without logging or persisting source", () => {
-    expect(encodePlantUMLBytes(Uint8Array.from([0, 1, 2, 61, 62, 63, 255]))).toMatch(/^[0-9A-Za-z_-]+$/);
+describe("MarkdownContent external-link confirmation", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
   });
 
-  it("builds an official PlantUML Server URL", async () => {
-    await expect(plantUMLImageURL("@startuml\nAlice -> Bob: hello\n@enduml")).resolves.toMatch(new RegExp(`^${PLANTUML_SERVER_URL}`));
-  });
-});
-
-describe("MarkdownContent PlantUML renderer", () => {
-  it("renders plantuml and puml fences, while ordinary code remains code", async () => {
-    render(
-      <MarkdownContent
-        content={'```plantuml\n@startuml\nAlice -> Bob: hello\n@enduml\n```\n\n```puml\n@startuml\nBob -> Alice: reply\n@enduml\n```\n\n```text\nplantuml\n```'}
-      />,
+  it("mounts the confirmation dialog outside a transformed message row", () => {
+    const view = render(
+      <div data-testid="virtual-row" style={{ transform: "translateY(120px)" }}>
+        <MarkdownContent content="[Open link](https://example.com)" />
+      </div>,
     );
 
-    expect(document.querySelectorAll("[data-plantuml-block]")).toHaveLength(2);
-    expect(screen.getAllByText("Loading PlantUML diagram…")).toHaveLength(2);
-    expect(screen.getByText("plantuml")).toBeInTheDocument();
-    await waitFor(() => expect(document.querySelectorAll("[data-plantuml-block]")).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "Open link" }));
+
+    const dialog = document.querySelector<HTMLElement>('[data-streamdown="link-safety-modal"]');
+    expect(dialog).not.toBeNull();
+    if (!dialog) throw new Error("Expected the external-link confirmation dialog");
+    expect(dialog.parentElement).toBe(document.body);
+    expect(view.getByTestId("virtual-row").contains(dialog)).toBe(false);
   });
 
-  it("keeps incomplete streamed fences as source code", () => {
-    const { container } = render(<MarkdownContent content={'```plantuml\n@startuml\nAlice -> Bob'} streaming />);
-    expect(document.querySelector("[data-plantuml-block]")).not.toBeInTheDocument();
-    expect(container.querySelector("code")?.textContent).toContain("Alice -> Bob");
-  });
+  it("opens the confirmed destination and closes the dialog", () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    render(<MarkdownContent content="[Open link](https://example.com)" />);
 
-  it("shows retry and source fallback when the Server image fails", async () => {
-    render(<MarkdownContent content={'```plantuml\n@startuml\nAlice -> Bob: retry\n@enduml\n```'} />);
-    const image = await screen.findByRole("img", { name: "PlantUML diagram" });
-    fireEvent.error(image);
+    fireEvent.click(screen.getByRole("button", { name: "Open link" }));
+    const dialog = document.querySelector<HTMLElement>('[data-streamdown="link-safety-modal"]');
+    if (!dialog) throw new Error("Expected the external-link confirmation dialog");
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
-    expect(screen.getByRole("button", { name: "Retry PlantUML diagram" })).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Show PlantUML source"));
-    expect(screen.getByRole("figure").querySelector("pre")?.textContent).toBe("@startuml\nAlice -> Bob: retry\n@enduml");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open link" }));
+
+    expect(open).toHaveBeenCalledWith("https://example.com/", "_blank", "noreferrer");
+    expect(document.querySelector('[data-streamdown="link-safety-modal"]')).toBeNull();
   });
 });
